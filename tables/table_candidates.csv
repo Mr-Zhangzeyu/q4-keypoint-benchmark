@@ -1,0 +1,6 @@
+detector,median,min,max
+akaze,883,49,2983
+aliked,1097,221,2869
+orb,4501,558,5000
+sift,1717,130,5381
+superpoint,1562,465,4178

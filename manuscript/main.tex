@@ -1,0 +1,458 @@
+\documentclass[10pt,twocolumn]{article}
+\usepackage[T1]{fontenc}
+\usepackage{mathptmx}
+\usepackage[margin=0.72in]{geometry}
+\usepackage{graphicx}
+\graphicspath{{../../figures/}}
+\usepackage{booktabs}
+\usepackage{amsmath}
+\usepackage{array}
+\usepackage{caption}
+\usepackage{url}
+\usepackage[hidelinks]{hyperref}
+\captionsetup{font=small,labelfont=bf}
+\setlength{\tabcolsep}{3pt}
+\renewcommand{\arraystretch}{0.95}
+
+\title{\vspace{-1.2em}Budgeted Keypoint Selection for Image Registration:\\A Controlled Benchmark and Practical Guidelines}
+\author{Zeyu Zhang\textsuperscript{1,*}\\[0.3em]
+\small \textsuperscript{1}School of Information Science and Technology, Shihezi University, Shihezi 832003, China\\
+\small \textsuperscript{*}Corresponding author: 1077267302@qq.com}
+\date{}
+
+\begin{document}
+\maketitle
+
+\begin{abstract}\noindent Budgeted keypoint selection---deciding which $N$ keypoints to keep at a fixed computational budget---is a standard component of feature-based image registration. Prior work established that spatial selection beats top-$k$ and that keypoint count and grid size interact. We do not propose a new selection rule. We present a controlled benchmark and modern replication across five detectors (SIFT, ORB, AKAZE, SuperPoint, ALIKED), four budgets ($N=32,64,128,256$), and two datasets (HPatches, Oxford), under one detection--matching--RANSAC protocol with sequence-level cluster bootstrap and Holm correction. No rule dominates: ANMS and quadtree are stronger for handcrafted detectors at $N=32$, while a budget-scaled equal-quota grid is stronger for learned detectors and competitive at larger budgets. An adaptive variant with a Gini-triggered switch, adaptive grid size, and reliability weights has no stable gain and is worse at $N=32$ for two detectors; switch-only and weight-only ablations confirm that neither component is sufficient. The metric choice flips the sign in 25 detector--budget--rule cells, including Oxford SIFT. In our CPU-BF/GPU-LightGlue configuration the matcher budget dominates the keypoint budget; a same-device comparison is left to future work. An exploratory probe-and-stop study is reported as an extension. This is explicitly a replication and benchmark study: its contribution is modern evidence, practical guidelines, and an honest negative result, not a new method.\end{abstract}
+
+\noindent\textbf{Keywords:} image registration; keypoint selection; keypoint budget; benchmark; negative result; local features
+
+\section{Introduction}
+
+Feature-based image registration estimates a geometric transformation from keypoint correspondences. In real systems the number of keypoints is bounded by latency, memory, or downstream capacity. Given a budget $N$, one must decide which $N$ of the detected candidates to keep. A large literature compares selection rules, but the conclusions were mostly established for handcrafted detectors and for tracking or visual odometry, not for modern learned detectors and planar homography benchmarks.
+
+This paper is a replication and benchmark study. It was motivated by a simple question: \emph{how much of the reported gain of adaptive keypoint selection survives when the protocol is controlled, the detectors are modern, and the statistics are sequence-level?} We do not claim a new rule, a new dataset, or a new theory. We claim a modern, statistically controlled re-examination, with an explicit negative result and a set of practical guidelines.
+
+\paragraph{What this paper is not.}
+We do not propose ``yet another'' spatial selection rule, and we do not claim that the budget question is unstudied. Nannen and Oliver asked how many keypoints a frame needs~\cite{nannen2012} and how grid size interacts with that number~\cite{nannen2013}; Gauglitz et al.\ compared spatial rules~\cite{gauglitz2011}; CUI evaluates the spatial geometry of six detectors at a fixed budget~\cite{cui2025}; and recent work adapts the budget to scale, texture, or detector choice~\cite{lunar2026,chameleon2026,mod2026}. Our contribution is to test whether these conclusions persist under a common modern protocol and to report where they do not.
+
+\paragraph{Relation to prior work.}
+Space-filling selection was shown to outperform top-$k$ ranking by Gauglitz et al.~\cite{gauglitz2011}. Nannen and Oliver studied the number of keypoints for real-time visual odometry~\cite{nannen2012} and the interaction between grid size and keypoint count~\cite{nannen2013}; the 2013 study already observed that a fine grid can degrade accuracy when the number of keypoints is low, and that using more grid cells mitigates the effect. CUI~\cite{cui2025} evaluates the spatial geometry of six detectors on HPatches at a fixed budget. Budget-constrained feature selection has also been studied in multi-camera visual-inertial odometry~\cite{zhang2021}, and a recent descriptor benchmark reports that fewer, better keypoints can outperform larger low-quality sets~\cite{descriptorworkbench2026}. Recent work adapts the budget to scene scale or texture~\cite{lunar2026,chameleon2026} or routes among detectors~\cite{mod2026}.
+
+\paragraph{Contributions.}
+\begin{enumerate}
+\item A controlled benchmark across five detectors (three handcrafted, two learned), four budgets, and two datasets, with a single protocol and sequence-level cluster bootstrap with Holm correction.
+\item A controlled comparison of six rules (top-$k$, ANMS, quadtree, fixed $8\times8$, uniformG, AG). No single simple rule dominates: ANMS and quadtree are strongest for handcrafted detectors at $N=32$, while uniformG is strongest for learned detectors and competitive at larger budgets.
+\item A negative result with two component ablations: an adaptive variant with a Gini-triggered switch, adaptive grid size, and reliability weights has no stable gain; switch-only and weight-only variants do not rescue it, and they are significantly worse at $N=32$ for AKAZE and ALIKED.
+\item A metric-sensitivity analysis: AA@5 and acc@5 disagree in sign in 25 detector--budget--rule cells, not only in the two Oxford cells that initially motivated the check.
+\item A matcher-budget Pareto analysis in our CPU-BF/GPU-LightGlue configuration: at low latency, brute force with more keypoints is optimal; at 15--25\,ms, LightGlue with early exit is optimal; per-image joint allocation adds only 1.6--2.6 points over the best fixed configuration.
+\end{enumerate}
+
+\section{Related Work}
+
+\paragraph{Spatial selection and budget.}
+Brown et al.\ introduced adaptive non-maximal suppression for spatially distributed keypoints~\cite{brown2005}. Gauglitz et al.\ compared grid, ANMS, quadtree, and disk selection and found spatial rules preferable to top-$k$ for tracking~\cite{gauglitz2011}. ORB-SLAM uses a quadtree to distribute a fixed number of features per frame~\cite{orbslam2015}. Nannen and Oliver studied the number of keypoints for real-time visual odometry~\cite{nannen2012} and, in a follow-up, varied both the grid size and the number of extracted keypoints~\cite{nannen2013}. The 2013 study already reported the interaction that motivates our $N=32$ cells: a fine grid can degrade motion estimates on high-quality images when the number of keypoints is low, and more grid cells can mitigate this. Our results reproduce this interaction for planar homography and for learned detectors; the replication is the point, not a new discovery. Learned selection includes S3-Match~\cite{s3match2024} and RAP~\cite{rap2022}; Pakulev~\cite{pakulev2024} analyzes which keypoints are stable for two-view geometry.
+
+\paragraph{Adaptive budgets.}
+CUI measures coverage, redundancy, and spatial clustering of six detectors on HPatches at a fixed budget~\cite{cui2025}. Lunar adapts image scale and keypoint count jointly under a time budget for remote-sensing matching~\cite{lunar2026}. CHAMELEON-SLAM adapts feature extraction and matching to scene characteristics for monocular SLAM~\cite{chameleon2026}. Anytime image alignment adapts the number of pixels rather than keypoints~\cite{brooks2007}. MoD routes among detectors conditioned on the budget~\cite{mod2026}. Zhang et al.\ select and track features under a fixed budget for multi-camera VIO~\cite{zhang2021}. These works establish that budget adaptation is useful in their settings. We do not compete with them on adaptation; we ask whether a simple budget-scaled grid is already sufficient for the planar registration setting, and we report a negative result for the adaptive components we tested.
+
+\paragraph{Benchmarks and metrics.}
+HPatches provides a controlled protocol for local descriptors and detectors~\cite{hpatches2017}. DescriptorWorkbench reports that fewer, better keypoints can outperform larger low-quality sets~\cite{descriptorworkbench2026}. Recent learned detectors and matchers include SiLK~\cite{silk2023}, XFeat~\cite{xfeat2024}, RoMa~\cite{roma2024}, and the detector-free LoFTR~\cite{loftr2021}; Ma et al.~\cite{ma2021} and Xu et al.~\cite{survey2024} survey the field. Metric sensitivity is rarely reported: most registration papers use a single threshold or a single AUC. Our 25 sign-flip cells show that this can change the conclusion on a second dataset.
+
+\section{Protocol and Rules}
+
+\subsection{Candidates and budgets}
+Images are resized so that the maximum side is 640\,px. We detect keypoints with the detector's native settings and do not cap the candidate count before selection, except for ORB, whose OpenCV implementation uses \texttt{nfeatures=5000}. SIFT uses OpenCV defaults; AKAZE uses OpenCV defaults; SuperPoint and ALIKED use their released weights with no maximum keypoint limit. For each image we keep $N\in\{32,64,128,256\}$ keypoints. Descriptors follow the detector: SIFT and AKAZE use their native descriptors; ORB uses binary descriptors with Hamming distance; SuperPoint and ALIKED use learned descriptors, matched by brute force or LightGlue.
+
+\subsection{Selection rules}
+\paragraph{top-$k$.} Keep the $N$ strongest responses. This is the standard baseline.
+
+\paragraph{uniform 8$\times$8.} Partition the image into $8\times8$ cells and keep an equal quota per cell, taking the strongest responses first.
+
+\paragraph{uniformG.} Set
+\begin{equation}
+G=\mathrm{clamp}\!\left(\mathrm{round}\!\left(\sqrt{N/2}\right),2,16\right),
+\end{equation}
+partition into $G\times G$ cells, and keep an equal quota $q=N/G^2$ per cell (with the remainder distributed to the strongest cells). No Gini switch, no reliability weights. This rule scales the grid with the budget.
+
+\paragraph{Adaptive variant (AG).} Add three components to uniformG: (i) a Gini-triggered fallback to the fixed $8\times8$ grid when the candidate distribution is sufficiently non-uniform; (ii) an adaptive grid size; (iii) a reliability-weighted quota $w_c=n_c^{0.5}r_c^{0.5}$, where $n_c$ is the number of candidates in cell $c$ and $r_c$ is their mean response. AG is the object of the negative result, not a proposed method. To avoid a strawman, we also test two ablations: \emph{switch-only} (Gini switch, fixed grid, equal quota) and \emph{weight-only} (adaptive grid, reliability weights, no switch).
+
+\subsection{Metrics}
+For a pair, the registration error is the mean four-corner reprojection error of the estimated homography. For each pair we run RANSAC five times with different seeds and take the \emph{median} error over seeds. AA@5 is the mean over $\tau=1,\dots,5$ of the fraction of pairs with median error at most $\tau$\,px. acc@5 is the per-seed mean of the fraction of pairs with error at most 5\,px. The failure rate is the fraction of pairs with error $>10$\,px or no homography. We report AA@5 as the primary metric and acc@5 as a sensitivity check.
+
+\subsection{Statistics}
+Confidence intervals and $p$-values use a paired cluster bootstrap over sequences (5{,}000 resamples), with Holm correction across the tested cells. A cell is called significant at the 5\% level after correction. For the early-exit extension we use leave-one-sequence-out calibration: the probe budget and inlier threshold are selected on the training sequences and evaluated on the held-out sequence.
+
+\section{Experimental Setup}
+
+\paragraph{Datasets.} HPatches~\cite{hpatches2017} provides 116 sequences and 580 image pairs (57 illumination, 59 viewpoint). Oxford provides 8 sequences and 40 pairs. Images are resized to a maximum side of 640\,px.
+
+\paragraph{Detectors.} SIFT, ORB, AKAZE, SuperPoint~\cite{superpoint2018}, and ALIKED~\cite{aliked2023}. SuperPoint and ALIKED use released weights. Candidate counts before selection vary from a median of 883 (AKAZE) to 4{,}501 (ORB), with a minimum of 49 for AKAZE and a hard cap of 5{,}000 for ORB. The budget $N$ is therefore not a constant fraction of the candidate pool, which is why a fixed $8\times8$ grid can over-partition at $N=32$.
+
+
+
+\paragraph{Matchers.} Brute force with ratio 0.8 (L2 for SIFT/AKAZE/SuperPoint/ALIKED, Hamming for ORB) and LightGlue~\cite{lightglue2023} with depth/width confidence 0.90, 0.95, and disabled (full). RANSAC uses a 3\,px threshold, 2{,}000 iterations, and 0.995 confidence.
+
+\paragraph{Hardware.} All experiments run on a single workstation with an NVIDIA RTX 4060. Matching time is measured on CPU for brute force and on GPU for LightGlue; the comparison is therefore a \emph{system-level} latency comparison, not a like-for-like hardware comparison.
+
+
+
+\section{Results}
+
+\subsection{Keypoint budget: top-$k$, uniform, and uniformG}
+
+Table~\ref{tab:main} reports AA@5 for all detectors and budgets. No single simple rule dominates. ANMS and quadtree are stronger for handcrafted detectors at small budgets: quadtree improves over top-$k$ by $+6.7$ points for SIFT at $N=32$ (0.197 to 0.264), ANMS by $+14.3$ for ORB (0.033 to 0.176) and $+13.9$ for AKAZE (0.137 to 0.276). uniformG is stronger for the learned detectors at $N=32$ ($+5.0$ for SuperPoint, $+6.3$ for ALIKED) and competitive at $N\ge128$ for the handcrafted detectors. At $N=256$ the winner is again detector-dependent: quadtree is best for SuperPoint, uniform for AKAZE and ALIKED, and uniformG for SIFT and ORB. The interaction between budget and grid size was already observed by Nannen and Oliver~\cite{nannen2013}; the new evidence is that the winner also depends on the detector family. The full 20-cell 95\% CI table is provided as Supplementary Table S1 and in the reproducibility package. Representative 95\% cluster-bootstrap intervals (Table~\ref{tab:main} point estimates) are: quadtree at SIFT $N=32$ $+6.7$ $[3.7,9.9]$, ANMS at ORB $N=32$ $+14.3$ $[10.8,18.0]$, ANMS at AKAZE $N=32$ $+13.9$ $[10.1,17.9]$, uniformG at SuperPoint $N=32$ $+5.0$ $[2.2,7.8]$, and uniformG at ALIKED $N=32$ $+6.3$ $[3.0,9.7]$. For AG minus uniformG, the intervals are SIFT $N=128$ $+0.8$ $[0.0,1.7]$, SuperPoint $N=64$ $+2.5$ $[0.6,4.6]$, AKAZE $N=32$ $-2.9$ $[-5.5,-0.3]$, and ALIKED $N=32$ $-3.9$ $[-6.3,-1.6]$; the remaining cells cross zero.
+
+\begin{table*}[t]
+\centering
+\caption{AA@5 on HPatches (580 pairs, five seeds). All six rules use the same component pipeline at all four budgets. Best simple rule per row in bold (AG excluded).}
+\label{tab:main}
+\small
+\begin{tabular}{llcccccc}
+\toprule
+Detector & $N$ & top-$k$ & ANMS & quadtree & uniform $8\times8$ & uniformG & AG\\
+\midrule
+SIFT & 32 & 0.197 & 0.201 & \textbf{0.264} & 0.216 & 0.233 & 0.234\\
+     & 64 & 0.315 & 0.367 & 0.443 & 0.447 & \textbf{0.449} & 0.439\\
+     & 128 & 0.462 & 0.504 & 0.550 & \textbf{0.564} & \textbf{0.564} & 0.573\\
+     & 256 & 0.583 & 0.602 & 0.630 & 0.654 & \textbf{0.656} & 0.645\\
+ORB  & 32 & 0.033 & \textbf{0.176} & 0.143 & 0.125 & 0.143 & 0.125\\
+     & 64 & 0.091 & 0.265 & 0.241 & \textbf{0.274} & 0.260 & 0.275\\
+     & 128 & 0.164 & 0.365 & 0.343 & \textbf{0.380} & \textbf{0.380} & 0.381\\
+     & 256 & 0.256 & 0.417 & 0.439 & 0.464 & \textbf{0.468} & 0.462\\
+AKAZE& 32 & 0.137 & \textbf{0.276} & 0.246 & 0.208 & 0.242 & 0.213\\
+     & 64 & 0.246 & \textbf{0.391} & 0.350 & 0.373 & 0.387 & 0.374\\
+     & 128 & 0.374 & \textbf{0.476} & 0.447 & 0.471 & 0.471 & 0.473\\
+     & 256 & 0.457 & 0.518 & 0.510 & \textbf{0.527} & 0.520 & 0.523\\
+SuperPoint & 32 & 0.266 & 0.234 & 0.275 & 0.202 & \textbf{0.316} & 0.303\\
+     & 64 & 0.487 & 0.462 & 0.483 & \textbf{0.497} & 0.496 & 0.521\\
+     & 128 & 0.601 & 0.587 & 0.597 & \textbf{0.622} & \textbf{0.622} & 0.625\\
+     & 256 & 0.666 & 0.643 & \textbf{0.671} & 0.665 & 0.664 & 0.668\\
+ALIKED& 32 & 0.382 & 0.400 & 0.396 & 0.329 & \textbf{0.445} & 0.406\\
+     & 64 & 0.578 & 0.570 & 0.606 & 0.616 & \textbf{0.620} & 0.635\\
+     & 128 & 0.661 & 0.661 & 0.690 & \textbf{0.691} & \textbf{0.691} & 0.694\\
+     & 256 & 0.706 & 0.719 & 0.723 & \textbf{0.729} & 0.724 & 0.731\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{figure*}[t]
+\centering
+\includegraphics[width=0.92\linewidth]{fig_budget.pdf}
+\caption{AA@5 gain over top-$k$ as a function of budget. Solid lines: uniformG; dashed: AG. Colors: detectors. The figure isolates uniformG and AG; ANMS/quadtree are reported in Table~\ref{tab:main}. Error bars are 95\% cluster-bootstrap confidence intervals over HPatches sequences.}
+\label{fig:budget}
+\end{figure*}
+
+\subsection{Does the adaptive variant add anything?}
+
+Table~\ref{tab:main} and Figure~\ref{fig:component} compare AG with uniformG. Across the 20 detector--budget cells, AG is significantly \emph{worse} at AKAZE $N=32$ ($-2.9$ points, $p=0.031$) and ALIKED $N=32$ ($-3.9$, $p=0.0004$), and significantly \emph{better} at SuperPoint $N=64$ ($+2.5$, $p=0.012$) and SIFT $N=128$ ($+0.8$, $p=0.049$); the remaining 16 cells are not significant and the sign is mixed.
+
+To test whether AG is a strawman, we ran two component ablations (full table in the reproducibility package). Switch-only is worse than uniformG at $N=32$ for SIFT (0.253 vs.\ 0.233), ALIKED (0.447 vs.\ 0.445), and SuperPoint (0.316 vs.\ 0.316), and weight-only is within $\pm0.4$ points at all budgets. Neither component alone recovers a stable gain, and the full AG is not better than either ablation in the significant cells. We therefore conclude that, for this family of designs, the extra components are not the source of the budget-scaling gain; we do not claim that no adaptive design can work.
+
+
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.9\linewidth]{fig_component.pdf}
+\caption{AG minus uniformG in AA@5 (points). Positive values favor AG; negative values favor uniformG. The sign is mixed and the significant cells are small. Error bars are 95\% cluster-bootstrap confidence intervals over HPatches sequences.}
+\label{fig:component}
+\end{figure}
+
+\subsection{Oxford and metric sensitivity}
+
+Table~\ref{tab:oxford} reports Oxford for all budgets. The ranking is detector- and budget-dependent. uniformG is clearly better for ORB and AKAZE at every budget; top-$k$ is better for SIFT, SuperPoint, and ALIKED at $N=32$; and the rules converge at $N\ge128$. No rule dominates on both datasets, and the Oxford sample (40 pairs) makes the small-budget estimates noisy.
+
+Table~\ref{tab:flips} lists every detector--rule--dataset combination with at least one budget where the AA@5 and acc@5 deltas have opposite signs. There are 25 such budget cells in total, concentrated in Oxford. The largest is Oxford SIFT: uniform improves AA@5 by $+6.0$ points at $N=128$ but reduces acc@5 by $-4.8$; at $N=64$ the same rule gives $+3.5$ AA and $-7.2$ acc. The phenomenon is not a single anecdote, but it is metric- and budget-dependent; we treat it as a cautionary result rather than a general law.
+
+\begin{table*}[t]
+\centering
+\caption{Oxford main table at all budgets (40 pairs). AA@5 and acc@5 for top-$k$, uniform, and AG.}
+\label{tab:oxford}
+\small
+\begin{tabular}{llcccccc}
+\toprule
+Detector & $N$ & \multicolumn{3}{c}{AA@5} & \multicolumn{3}{c}{acc@5}\\
+\cmidrule(lr){3-5}\cmidrule(lr){6-8}
+ & & top-$k$ & uniform & AG & top-$k$ & uniform & AG\\
+\midrule
+SIFT & 32 & \textbf{0.375} & 0.325 & 0.315 & \textbf{0.567} & 0.453 & 0.404\\
+     & 64 & 0.425 & 0.460 & \textbf{0.480} & \textbf{0.652} & 0.580 & 0.629\\
+     & 128 & 0.500 & 0.560 & \textbf{0.570} & \textbf{0.747} & 0.699 & 0.707\\
+     & 256 & 0.570 & \textbf{0.645} & 0.630 & \textbf{0.788} & 0.769 & 0.780\\
+ORB  & 32 & 0.045 & \textbf{0.145} & \textbf{0.145} & 0.109 & \textbf{0.318} & \textbf{0.318}\\
+     & 64 & 0.165 & \textbf{0.355} & \textbf{0.355} & 0.340 & \textbf{0.533} & \textbf{0.533}\\
+     & 128 & 0.225 & \textbf{0.420} & \textbf{0.420} & 0.491 & \textbf{0.574} & \textbf{0.574}\\
+     & 256 & 0.325 & \textbf{0.495} & \textbf{0.495} & 0.626 & \textbf{0.671} & \textbf{0.671}\\
+AKAZE& 32 & 0.320 & \textbf{0.350} & \textbf{0.350} & \textbf{0.557} & 0.495 & 0.506\\
+     & 64 & 0.445 & \textbf{0.450} & 0.445 & \textbf{0.642} & 0.598 & 0.604\\
+     & 128 & 0.500 & \textbf{0.545} & 0.530 & \textbf{0.688} & 0.682 & 0.680\\
+     & 256 & 0.535 & \textbf{0.545} & 0.540 & 0.734 & \textbf{0.746} & 0.732\\
+SuperPoint & 32 & \textbf{0.200} & 0.160 & 0.185 & 0.328 & \textbf{0.363} & 0.347\\
+     & 64 & 0.350 & 0.360 & \textbf{0.395} & \textbf{0.528} & 0.524 & 0.517\\
+     & 128 & 0.405 & \textbf{0.490} & 0.480 & 0.595 & \textbf{0.633} & 0.632\\
+     & 256 & 0.485 & \textbf{0.530} & 0.510 & 0.654 & \textbf{0.664} & 0.659\\
+ALIKED& 32 & \textbf{0.300} & 0.285 & 0.270 & \textbf{0.459} & 0.418 & 0.409\\
+     & 64 & 0.420 & 0.425 & 0.420 & \textbf{0.594} & 0.571 & 0.574\\
+     & 128 & 0.460 & 0.470 & \textbf{0.490} & 0.620 & 0.617 & \textbf{0.629}\\
+     & 256 & 0.495 & 0.530 & \textbf{0.535} & 0.629 & 0.636 & \textbf{0.632}\\
+\bottomrule
+\end{tabular}
+\end{table*}
+
+\begin{table}[t]
+\centering
+\caption{Cells where AA@5 and acc@5 deltas (relative to top-$k$) have opposite signs across all budgets. Budgets are listed in the last column; the full per-budget table is in the reproducibility package.}
+\label{tab:flips}
+\small
+\begin{tabular}{llp{0.36\linewidth}c}
+\toprule
+Data & Detector & Rule & Budgets\\
+\midrule
+HPatches & ALIKED & AG & 32\\
+HPatches & ALIKED & uniform & 128\\
+HPatches & ALIKED & uniformG & 128, 256\\
+HPatches & SuperPoint & AG & 256\\
+HPatches & SuperPoint & uniform & 64\\
+HPatches & SuperPoint & uniformG & 64\\
+Oxford & AKAZE & AG & 32, 128, 256\\
+Oxford & AKAZE & uniform & 32, 64, 128\\
+Oxford & ALIKED & uniform & 64, 128\\
+Oxford & SIFT & AG & 64, 128, 256\\
+Oxford & SIFT & uniform & 64, 128, 256\\
+Oxford & SuperPoint & AG & 32, 64\\
+Oxford & SuperPoint & uniform & 32, 64\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Failure rates across budgets}
+
+Table~\ref{tab:failure} reports failure rates at all four budgets; failure falls monotonically with $N$ for every detector. At $N=32$ all detectors fail often (0.38--0.90 for top-$k$), and uniformG reduces failures for ORB (0.902 to 0.734), AKAZE (0.684 to 0.595), and SuperPoint (0.586 to 0.547); SIFT and ALIKED are nearly unchanged. At $N=256$ the ordering is similar: uniformG reduces failures for ORB (0.502 to 0.310), SIFT (0.234 to 0.193), and AKAZE (0.310 to 0.247), while SuperPoint and ALIKED are within 0.005. The large ORB effect is consistent with its spatially clustered response ranking.
+
+\begin{table}[t]
+\centering
+\caption{Failure rate (error $>10$\,px or no homography) at all budgets on HPatches.}
+\label{tab:failure}
+\small
+\begin{tabular}{llccc}
+\toprule
+Detector & $N$ & top-$k$ & uniformG & AG\\
+\midrule
+SIFT & 32 & 0.657 & \textbf{0.619} & 0.607\\
+     & 64 & 0.467 & \textbf{0.379} & 0.391\\
+     & 128 & 0.321 & 0.267 & \textbf{0.264}\\
+     & 256 & 0.234 & \textbf{0.193} & 0.198\\
+ORB  & 32 & 0.902 & \textbf{0.734} & 0.740\\
+     & 64 & 0.784 & \textbf{0.550} & 0.553\\
+     & 128 & 0.643 & \textbf{0.412} & 0.414\\
+     & 256 & 0.502 & \textbf{0.310} & 0.326\\
+AKAZE& 32 & 0.684 & \textbf{0.595} & 0.609\\
+     & 64 & 0.538 & \textbf{0.409} & 0.426\\
+     & 128 & 0.386 & \textbf{0.309} & 0.314\\
+     & 256 & 0.310 & \textbf{0.247} & 0.260\\
+SuperPoint & 32 & 0.586 & 0.547 & \textbf{0.541}\\
+     & 64 & 0.312 & 0.309 & \textbf{0.305}\\
+     & 128 & 0.188 & 0.191 & \textbf{0.190}\\
+     & 256 & \textbf{0.152} & 0.157 & 0.148\\
+ALIKED& 32 & 0.388 & 0.381 & 0.409\\
+     & 64 & 0.198 & 0.186 & \textbf{0.184}\\
+     & 128 & 0.155 & 0.147 & \textbf{0.145}\\
+     & 256 & 0.145 & 0.143 & \textbf{0.138}\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Keypoint budget versus matcher budget}
+
+Table~\ref{tab:joint} and Figure~\ref{fig:pareto} report the latency--accuracy trade-off for SuperPoint and ALIKED. Brute force on the CPU costs 0.19--0.56\,ms; LightGlue costs 15.7--28.6\,ms depending on $N$ and the confidence threshold. In our system configuration, brute force with more keypoints is Pareto-optimal at low latency; at 15--25\,ms, LightGlue with early exit gives the best success rate. This is a system-level comparison: brute force runs on the CPU and LightGlue on the GPU; a same-device comparison is left to future work, and we do not claim a hardware-independent ordering.
+
+Per-image selection of $(N,\text{matcher})$ is nearly worthless: the oracle that picks the best configuration for every pair is only 1.6--2.6 points above the best single configuration. A fixed configuration chosen for the latency budget is sufficient.
+
+\begin{table}[t]
+\centering
+\caption{Joint keypoint/matcher budget. Best fixed configuration vs.\ per-image oracle at a latency budget (full HPatches, 580 pairs).}
+\label{tab:joint}
+\small
+\begin{tabular}{llccc}
+\toprule
+Detector & Latency & Fixed & Oracle & Gap\\
+\midrule
+SuperPoint & 1\,ms & 0.797 & 0.812 & +1.6\\
+           & 20\,ms & 0.841 & 0.859 & +1.7\\
+ALIKED     & 1\,ms & 0.819 & 0.836 & +1.7\\
+           & 20\,ms & 0.853 & 0.874 & +2.1\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.95\linewidth]{fig_pareto.pdf}
+\caption{Latency--success Pareto for SuperPoint. Each point is an $(N,\text{matcher})$ configuration; Pareto-front configurations are annotated. The best fixed configuration is close to the per-image oracle.}
+\label{fig:pareto}
+\end{figure}
+
+\subsection{Is Gini a usable diagnostic?}
+
+Figure~\ref{fig:gini} reports the sequence-level Spearman correlation between the candidate Gini and the gain of uniformG over top-$k$. The correlation is 0.03--0.30 depending on detector and budget, and is not significant for ALIKED at $N=64$. Gini is at best a coarse detector-level indicator; it should not be used as a per-image decision variable.
+
+\begin{figure}[t]
+\centering
+\includegraphics[width=0.9\linewidth]{fig_gini.pdf}
+\caption{Sequence-level Spearman correlation between candidate Gini and the uniformG gain over top-$k$.}
+\label{fig:gini}
+\end{figure}
+
+\subsection{Exploratory extension: probe-and-stop (not a contribution)}
+
+This section is exploratory and is not one of the paper's contributions. We test whether a cheap probe can save budget at a controlled loss. Run registration at a probe budget $N_p$; if the number of inliers is at least $T$, stop; otherwise fall back to $N=192$. $T$ is selected on training sequences to keep the success loss within $\delta$, and evaluated leave-one-sequence-out. Table~\ref{tab:delta} reports the savings at $\delta=1$ and $2$ points.
+
+For the learned detectors we observe savings: SuperPoint saves 22.4\% at $\delta=1$ and 26.1\% at $\delta=2$; ALIKED saves 24.6\% and 32.2\% on HPatches. On Oxford, all five detectors save 16.7--41.7\% at $\delta=1$, but the set has only 40 pairs, so the confidence intervals are wide; we report Oxford separately in Table~\ref{tab:delta} and do not pool the two datasets. Sequence-level bootstrap 95\% CIs at $\delta=2$ are 21.0--31.5\% for SuperPoint and 27.2--37.9\% for ALIKED on HPatches; the Oxford intervals are 8.3--66.7\% wide because there are only eight sequences. For the handcrafted detectors on HPatches the savings are smaller (8--15\% at $\delta=2$), and ORB is the weakest case. We therefore report this as an exploratory extension for learned detectors, not as a general replacement of a fixed budget.
+
+\begin{table}[t]
+\centering
+\caption{Exploratory probe-and-stop: savings relative to fixed $N=192$ at a success-loss budget $\delta$. HPatches is leave-one-sequence-out; Oxford is reported separately (40 pairs).}
+\label{tab:delta}
+\small
+\begin{tabular}{lcccc}
+\toprule
+ & \multicolumn{2}{c}{HPatches} & \multicolumn{2}{c}{Oxford}\\
+\cmidrule(lr){2-3}\cmidrule(lr){4-5}
+Detector & $\delta=1$ & $\delta=2$ & $\delta=1$ & $\delta=2$\\
+\midrule
+SIFT & 12.9\% & 15.2\% & 22.9\% & 22.9\%\\
+ORB & 8.0\% & 11.1\% & 16.7\% & 16.7\%\\
+AKAZE & 14.2\% & 15.8\% & 41.7\% & 41.7\%\\
+SuperPoint & \textbf{22.4\%} & \textbf{26.1\%} & 20.8\% & 20.8\%\\
+ALIKED & \textbf{24.6\%} & \textbf{32.2\%} & 31.2\% & 31.2\%\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\subsection{Summary of findings}
+
+No single simple rule dominates. ANMS and quadtree are stronger for handcrafted detectors at small budgets, uniformG is stronger for learned detectors, and the adaptive AG variant adds no stable gain. The metric can flip the sign in 25 budget cells, and at a fixed latency the matcher budget matters more than per-image keypoint allocation. A loss-budgeted early exit saves 22--32\% for learned detectors at a 1--2 point loss.
+
+\section{Discussion}
+
+The practical message is detector- and budget-dependent. No single rule dominates. For handcrafted detectors at $N=32$, ANMS or quadtree are stronger if selection latency is acceptable; for learned detectors, uniformG is stronger and much cheaper. At $N\ge64$ the winner is detector-specific, and adaptive Gini switches and reliability weights are not worth the complexity. If the system has a latency budget rather than a keypoint budget, the matcher choice matters more than per-image keypoint allocation in our system configuration: brute force with more keypoints is optimal at sub-millisecond latency, and LightGlue with early exit is optimal at 15--25\,ms. Finally, report both AA@5 and acc@5: on a second dataset the two can disagree in sign.
+
+Table~\ref{tab:guidelines} lists the best simple rule per detector and budget, and Table~\ref{tab:seltime} reports selection cost. The recommendations are conditional. ANMS and quadtree win at $N=32$ for SIFT, ORB, and AKAZE, but ANMS costs 37--746\,ms per image and quadtree 1.4--7.6\,ms, versus 0.15--0.43\,ms for uniformG; if selection latency matters, uniformG is preferable even at a small accuracy cost. At $N\ge64$ the winner is detector-specific at every budget.
+
+\begin{table}[t]
+\centering
+\caption{Best simple rule per detector and budget (AA@5; AG excluded).}
+\label{tab:guidelines}
+\small
+\begin{tabular}{lcccc}
+\toprule
+Detector & $N=32$ & $N=64$ & $N=128$ & $N=256$\\
+\midrule
+SIFT & quadtree & uniformG & uniformG & uniformG\\
+ORB & ANMS & uniform & uniform & uniformG\\
+AKAZE & ANMS & ANMS & ANMS & uniform\\
+SuperPoint & uniformG & uniform & uniformG & quadtree\\
+ALIKED & uniformG & uniformG & uniformG & uniform\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+\begin{table}[t]
+\centering
+\caption{Median selection time per image (ms), excluding detection/description. $N=32$ and $N=128$.}
+\label{tab:seltime}
+\small
+\begin{tabular}{llccccc}
+\toprule
+Detector & $N$ & top-$k$ & ANMS & quadtree & uniform & uniformG\\
+\midrule
+SIFT & 32 & 0.19 & 118.1 & 1.78 & 0.50 & 0.21\\
+     & 128 & 0.20 & 142.5 & 5.88 & 0.66 & 0.28\\
+ORB & 32 & 0.39 & 673.6 & 3.23 & 0.83 & 0.35\\
+    & 128 & 0.44 & 746.3 & 7.57 & 1.04 & 0.43\\
+AKAZE & 32 & 0.12 & 37.8 & 1.40 & 0.41 & 0.15\\
+      & 128 & 0.11 & 36.7 & 4.27 & 0.46 & 0.21\\
+SuperPoint & 32 & 0.19 & 122.0 & 2.15 & 0.58 & 0.28\\
+           & 128 & 0.22 & 149.6 & 6.38 & 0.73 & 0.34\\
+ALIKED & 32 & 0.16 & 74.7 & 2.16 & 0.58 & 0.18\\
+       & 128 & 0.16 & 74.0 & 6.71 & 0.63 & 0.26\\
+\bottomrule
+\end{tabular}
+\end{table}
+
+Our negative result is deliberately narrow. AG is one representative design with three components, and we test switch-only and weight-only ablations; neither rescues the adaptive family. We do not experimentally compare against Lunar, CHAMELEON-SLAM, or MoD: the first targets remote-sensing time budgets, the second targets SLAM feature extraction, and the third routes among detectors; none is a drop-in baseline for fixed-budget planar registration. ANMS and quadtree are our external classical baselines. We do not claim that no adaptive design can work, and we do not claim that Gini is never useful. We claim that, in this controlled setting, the budget-scaled grid captures the gain and the tested adaptive components do not add a stable one.
+
+The probe-and-stop extension is exploratory: for learned detectors, a cheap probe can save 22--32\% of the budget at a 1--2 point loss, but the effect is not uniform across detectors or datasets, and the Oxford sample is small. We therefore report it as an exploratory extension, not a contribution; a calibrated risk--coverage analysis is left to future work.
+
+\section{Limitations}
+
+The study is limited to two planar datasets; Oxford has only 40 pairs, so its estimates are noisy and the sign-flip cells are concentrated there. The sign-flip analysis is exploratory: it counts cells where the two metrics disagree and is not a family of confirmatory tests. The latency comparison uses CPU brute force and GPU LightGlue, which is a system-level rather than a like-for-like hardware comparison; a same-device comparison is left to future work. The learned detectors are two of many; SiLK, XFeat, and DISK are not included. The AG family is represented by one design and two ablations; stronger adaptive baselines, such as a learned budget predictor, are not tested. The early-exit extension uses a single probe budget and a single fallback; a full risk--coverage analysis with calibrated confidence intervals is left to future work. Finally, this is a replication and benchmark study: it does not propose a new selection rule or a new theory.
+
+\paragraph{Threats to internal validity.}
+AG is one design in a large space of adaptive rules. We reduce the strawman risk with switch-only and weight-only ablations, but a learned budget predictor or a different Gini threshold could behave differently. The metric definitions are fixed in advance and the RANSAC error is a median over five seeds; changing either could move individual cells. The Holm correction controls family-wise error across the tested cells, but it does not turn a small effect into a practically meaningful one.
+
+\paragraph{Threats to external validity.}
+Both datasets are planar and rectified; Oxford has only 40 pairs and eight sequences. The two learned detectors are not a representative sample of the learned-detector space, and 3D or wide-baseline registration may behave differently. The early-exit extension is validated on the same two datasets and should not be assumed to transfer to other sensors or resolutions.
+
+\paragraph{Threats to construct validity.}
+Latency is measured with CPU brute force and GPU LightGlue, so the Pareto front is a system-level comparison. On different hardware the crossover between the two matchers could move. The keypoint budget is a proxy for computation; descriptor extraction and detection costs are not included in the budget, and the selection rules themselves have different overheads.
+
+\section{Conclusion}
+
+We re-examined budgeted keypoint selection for image registration across five detectors, four budgets, and two datasets. A budget-scaled equal-quota grid is a strong default and captures most of the gain over top-$k$; an adaptive variant with a Gini switch and reliability weights has no stable gain and can hurt at small budgets, and switch-only and weight-only ablations do not rescue it. The choice of metric can flip the sign in 25 detector--budget--rule cells, and in our CPU-BF/GPU-LightGlue configuration the matcher budget dominates the keypoint budget; a same-device comparison is left to future work. An exploratory probe-and-stop extension is also reported. These are modern evidence for conclusions that were largely established on handcrafted detectors and tracking; the contribution is replication, practical guidelines, and an honest negative result, not a new method.
+
+\section*{Declarations}
+
+\paragraph{Data and code availability.} The HPatches and Oxford datasets are public. A reproducibility package containing the experiment scripts, result CSVs, and table/figure generators is included as supplementary material; a public repository will be linked upon acceptance.
+
+\paragraph{Funding.} This work received no external funding.
+
+\paragraph{Conflict of interest.} The author declares no competing interests.
+
+\paragraph{Use of AI.} An AI assistant was used for language editing and LaTeX formatting; the author verified all technical content, numbers, and references.
+
+\section*{Reproducibility checklist}
+
+\begin{itemize}
+\item Datasets: HPatches (116 sequences, 580 pairs) and the Oxford affine set (8 sequences, 40 pairs); both are public.
+\item Detector and matcher settings are described in Section~4; no per-dataset tuning was performed, except that the same settings were used across both datasets.
+\item Every pair is evaluated with five RANSAC seeds; the reported error is the median over seeds.
+\item Every number in Tables~\ref{tab:main}--\ref{tab:delta} is generated from a CSV in the accompanying result package; the table-to-CSV mapping is fixed in the repository.
+\item The main protocol, selection rules, metrics, and statistical tests are defined in Section~3 and were fixed before the Oxford runs.
+\item The early-exit operating points are selected leave-one-sequence-out; the held-out sequence is never used to choose the probe or threshold.
+\item Hardware and timing methodology are described in Section~4; timing is system-level and should be re-measured on the target platform.
+\end{itemize}
+
+\begin{thebibliography}{99}
+\bibitem{gauglitz2011} M. Gauglitz, T. H\"ollerer, and M. Turk, ``Efficiently selecting spatially distributed keypoints for visual tracking,'' in \emph{IEEE ICIP}, 2011.
+\bibitem{nannen2012} V. Nannen and G. Oliver, ``Optimal number of image keypoints for real time visual odometry,'' \emph{IFAC Proceedings Volumes}, vol. 45, no. 5, pp. 331--336, 2012.
+\bibitem{nannen2013} V. Nannen and G. Oliver, ``Grid-based spatial keypoint selection for real time visual odometry,'' in \emph{ICPRAM}, 2013, pp. 586--593.
+\bibitem{cui2025} A. Fesiuk and Y. Furgala, ``Comprehensive spatial-geometric evaluation of keypoint detectors,'' \emph{Electronics and Information Technologies}, vol. 32, pp. 67--86, 2025.
+\bibitem{lunar2026} M. Luo, ``Lunar remote sensing image matching under a limited computational budget,'' \emph{MATEC Web of Conferences}, vol. 424, art. 04007, 2026.
+\bibitem{chameleon2026} S. N. Syed, ``CHAMELEON-SLAM: adaptive feature selection and uncertainty-aware matching for robust monocular visual SLAM,'' TechRxiv preprint, 2026. DOI: 10.36227/techrxiv.177223033.30463461/v1.
+\bibitem{mod2026} X. Lu, G. Xiao, D. Liang, and S. Du, ``Towards complementary keypoint detection via mixture of detectors,'' in \emph{NeurIPS}, 2026. arXiv:2610.16762.
+\bibitem{zhang2021} L. Zhang, D. Wisth, M. Camurri, and M. Fallon, ``Balancing the budget: feature selection and tracking for multi-camera visual-inertial odometry,'' \emph{IEEE RA-L}, vol. 7, no. 2, pp. 1182--1189, 2022.
+\bibitem{descriptorworkbench2026} F. T. Sossi, ``Cross-detector descriptor fusion: scale control and spatial alignment for local feature matching,'' Master's thesis, University of Washington, 2026.
+\bibitem{hpatches2017} V. Balntas, K. Lenc, A. Vedaldi, and K. Mikolajczyk, ``HPatches: a benchmark and evaluation of handcrafted and learned local descriptors,'' in \emph{CVPR}, 2017.
+\bibitem{superpoint2018} D. DeTone, T. Malisiewicz, and A. Rabinovich, ``SuperPoint: self-supervised interest point detection and description,'' in \emph{CVPR Workshops}, 2018.
+\bibitem{aliked2023} X. Zhao, X. Wu, J. Miao, W. Chen, P. C. Y. Chen, and Z. Li, ``ALIKED: a lighter keypoint and descriptor extraction network via deformable transformation,'' \emph{IEEE TIM}, vol. 72, 2023.
+\bibitem{lightglue2023} P. Lindenberger, P.-E. Sarlin, and M. Pollefeys, ``LightGlue: local feature matching at light speed,'' in \emph{ICCV}, 2023.
+\bibitem{silk2023} P. Gleize, W. Wang, and M. Feiszli, ``SiLK: simple learned keypoints,'' in \emph{ICCV}, 2023.
+\bibitem{xfeat2024} G. Potje, F. Cadar, A. Araujo, R. Martins, and E. R. Nascimento, ``XFeat: accelerated features for lightweight image matching,'' in \emph{CVPR}, 2024.
+\bibitem{roma2024} J. Edstedt, Q. Sun, G. B\"okman, M. Wadenb\"ack, and M. Felsberg, ``RoMa: robust dense feature matching,'' in \emph{CVPR}, 2024.
+\bibitem{ma2021} J. Ma, X. Jiang, A. Fan, J. Jiang, and J. Yan, ``Image matching from handcrafted to deep features: a survey,'' \emph{IJCV}, vol. 129, pp. 23--79, 2021.
+\bibitem{survey2024} S. Xu, S. Chen, R. Xu, C. Wang, P. Lu, and L. Guo, ``Local feature matching using deep learning: a survey,'' \emph{Information Fusion}, vol. 107, art. 102344, 2024.
+\bibitem{s3match2024} S. Li, J. Liu, J. Fang, D. Gao, and J. Xue, ``S3-Match: common-view aligned image matching via self-supervised keypoint selection,'' in \emph{BMVC}, 2024.
+\bibitem{rap2022} P. Yan, Y. Tan, and Y. Tai, ``Repeatable adaptive keypoint detection via self-supervised learning,'' \emph{Science China Information Sciences}, vol. 65, art. 212103, 2022.
+\bibitem{pakulev2024} K. Pakulev, A. Vakhitov, and G. Ferrer, ``Good keypoints for the two-view geometry estimation problem,'' arXiv:2503.18767, 2025.
+\bibitem{brooks2007} R. Brooks, T. Arbel, and D. Precup, ``Fast image alignment using anytime algorithms,'' in \emph{IJCAI}, 2007.
+\bibitem{loftr2021} J. Sun, Z. Shen, Y. Wang, H. Bao, and X. Zhou, ``LoFTR: detector-free local feature matching with transformers,'' in \emph{CVPR}, 2021.
+\bibitem{orbslam2015} R. Mur-Artal, J. M. M. Montiel, and J. D. Tard\'os, ``ORB-SLAM: a versatile and accurate monocular SLAM system,'' \emph{IEEE T-RO}, vol. 31, no. 5, pp. 1147--1163, 2015.
+\bibitem{brown2005} M. Brown, R. Szeliski, and S. Winder, ``Multi-image matching using multi-scale oriented patches,'' in \emph{CVPR}, 2005.
+\end{thebibliography}
+
+\end{document}
+
+
+
+

@@ -1,0 +1,18 @@
+cff-version: 1.2.0
+message: "If you use this reproducibility package, please cite the manuscript."
+title: "Budgeted Keypoint Selection for Image Registration: A Controlled Benchmark and Practical Guidelines - reproducibility package"
+authors:
+  - family-names: Zhang
+    given-names: Zeyu
+    affiliation: "School of Information Science and Technology, Shihezi University, Shihezi 832003, China"
+    email: 1077267302@qq.com
+year: 2026
+version: 1.0.0
+keywords:
+  - image registration
+  - keypoint selection
+  - keypoint budget
+  - local features
+  - benchmark
+  - negative result
+license: CC-BY-4.0

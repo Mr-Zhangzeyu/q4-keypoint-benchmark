@@ -1,0 +1,9 @@
+detector,latency_budget_ms,best_fixed,oracle,gap_pp
+superpoint,1,0.797,0.812,1.6
+superpoint,10,0.797,0.812,1.6
+superpoint,20,0.841,0.859,1.7
+superpoint,25,0.841,0.867,2.6
+aliked,1,0.819,0.836,1.7
+aliked,10,0.819,0.836,1.7
+aliked,20,0.853,0.874,2.1
+aliked,25,0.853,0.878,2.4

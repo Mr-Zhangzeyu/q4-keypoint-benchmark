@@ -1,0 +1,23 @@
+{
+  "title": "Budgeted Keypoint Selection for Image Registration: A Controlled Benchmark and Practical Guidelines - reproducibility package",
+  "description": "Experiment scripts, result tables, table/figure generators, and the full confidence-interval table for the manuscript. HPatches and the Oxford affine set are public and are not redistributed.",
+  "creators": [
+    {
+      "name": "Zhang, Zeyu",
+      "affiliation": "School of Information Science and Technology, Shihezi University, Shihezi 832003, China"
+    }
+  ],
+  "keywords": [
+    "image registration",
+    "keypoint selection",
+    "keypoint budget",
+    "local features",
+    "benchmark",
+    "negative result"
+  ],
+  "license": "cc-by-4.0",
+  "upload_type": "software",
+  "publication_date": "2026-12-07",
+  "version": "1.0.0",
+  "language": "eng"
+}

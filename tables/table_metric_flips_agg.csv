@@ -1,0 +1,14 @@
+dataset,detector,rule,n,budgets,max_daa,min_dacc
+HPatches,aliked,bag,1,32,0.024,-0.027
+HPatches,aliked,uniform,1,128,0.03,-0.001
+HPatches,aliked,uniformG,2,"128,256",0.03,-0.001
+HPatches,superpoint,bag,1,256,0.002,-0.003
+HPatches,superpoint,uniform,1,64,0.01,-0.022
+HPatches,superpoint,uniformG,1,64,0.009,-0.004
+Oxford,akaze,AG,3,"32,128,256",0.03,-0.051
+Oxford,akaze,uniform,3,"32,64,128",0.045,-0.062
+Oxford,aliked,uniform,2,"64,128",0.01,-0.023
+Oxford,sift,AG,3,"64,128,256",0.07,-0.04
+Oxford,sift,uniform,3,"64,128,256",0.075,-0.072
+Oxford,superpoint,AG,2,"32,64",0.045,-0.011
+Oxford,superpoint,uniform,2,"32,64",0.01,-0.004
